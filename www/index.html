@@ -23,7 +23,9 @@
     height: 100dvh; max-width: 100vw; max-height: 100dvh;
     overflow: hidden;
   }
-  #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  button, select, input, a { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  #screen-race button, #screen-photo button, #screen-replay button, .hud-circle, .hud-pedal { touch-action: none; }
 
   .font-race { font-family: 'Orbitron', 'Inter', sans-serif; }
 
@@ -2520,6 +2522,7 @@
   let showroomCarMesh = null;
   let showroomOrbitYaw = 0.58;
   let showroomOrbitPitch = 0.18;
+  let showroomOrbitDist = 5.8;
   function buildShowroomScene() {
     envShowroomGroup.clear();
     const floor = new THREE.Mesh(
@@ -6130,17 +6133,128 @@
     state.equippedCarIdx = state.selectedCarIdx; audio.init(); startRace();
   });
 
-  let srDragging = false, srLastX = 0;
+  // ==================== GAME-WIDE MULTI-TOUCH (HUD BUTTONS + 3D PINCH-ZOOM & ORBIT) ====================
+  // Instant multi-touch tap for ALL in-race HUD action buttons so you can tap them WHILE holding Accel/Steer!
+  const instantMultiTouchIds = [
+    'btn-hud-pause', 'btn-hud-cam', 'btn-hud-lights', 'btn-hud-fxlab',
+    'btn-hud-ctrl', 'btn-hud-chat', 'btn-hud-orient',
+    'btn-sig-left', 'btn-sig-haz', 'btn-sig-right', 'btn-drag-shift'
+  ];
+  instantMultiTouchIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    let lastTouchFire = 0;
+    el.addEventListener('touchstart', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      audio.init();
+      el.classList.add('pressed');
+      lastTouchFire = performance.now();
+      el.click();
+    }, { passive: false });
+    const clearVis = e => { e.preventDefault(); el.classList.remove('pressed'); };
+    el.addEventListener('touchend', clearVis, { passive: false });
+    el.addEventListener('touchcancel', clearVis, { passive: false });
+    // Suppress duplicate delayed browser click after touchstart
+    el.addEventListener('click', e => {
+      if (e.isTrusted && (performance.now() - lastTouchFire) < 420) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  });
+
+  // Prevent browser page pinch-zoom inside the game so multi-finger gestures stay 100% inside the game
+  document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+  document.addEventListener('gesturechange', e => e.preventDefault(), { passive: false });
+
+  // Multi-touch 3D Orbit + Two-Finger Pinch-to-Zoom for Showroom, Garage & Photo Mode
+  let srDragging = false, srLastX = 0, srLastY = 0, pinchStartDist = 0, pinchBaseVal = 0;
+  const activeCanvasTouches = new Map();
   const getVisualPointerX = e => isForceLandscapeActive() ? e.clientY : e.clientX;
-  canvas.addEventListener('pointerdown', e => { if (state.screen === 'showroom' || state.screen === 'garage') { srDragging = true; srLastX = getVisualPointerX(e); } });
+  const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  canvas.addEventListener('touchstart', e => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      activeCanvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+    }
+    if (state.screen === 'showroom' || state.screen === 'garage' || state.photoMode) {
+      e.preventDefault();
+      if (activeCanvasTouches.size === 1) {
+        const only = activeCanvasTouches.values().next().value;
+        srDragging = true; srLastX = only.x; srLastY = only.y;
+      } else if (activeCanvasTouches.size >= 2) {
+        srDragging = false;
+        const pts = Array.from(activeCanvasTouches.values());
+        pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchBaseVal = state.photoMode ? state.photoDist : showroomOrbitDist;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('touchmove', e => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (activeCanvasTouches.has(t.identifier)) {
+        activeCanvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+      }
+    }
+    if (!(state.screen === 'showroom' || state.screen === 'garage' || state.photoMode)) return;
+    e.preventDefault();
+    if (activeCanvasTouches.size === 1 && srDragging) {
+      const only = activeCanvasTouches.values().next().value;
+      const dx = only.x - srLastX;
+      const dy = only.y - srLastY;
+      srLastX = only.x; srLastY = only.y;
+      if (state.photoMode) {
+        state.photoYaw -= dx * 0.009;
+        state.photoPitch = Math.max(0.05, Math.min(1.1, state.photoPitch + dy * 0.007));
+      } else if (state.screen === 'showroom') {
+        showroomOrbitYaw -= dx * 0.01;
+        showroomOrbitPitch = Math.max(-0.5, Math.min(1.8, showroomOrbitPitch + dy * 0.008));
+      } else if (state.screen === 'garage' && garageCarMesh) {
+        garageCarMesh.rotation.y += dx * 0.01;
+      }
+    } else if (activeCanvasTouches.size >= 2 && pinchStartDist > 10) {
+      const pts = Array.from(activeCanvasTouches.values());
+      const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scale = pinchStartDist / Math.max(10, curDist);
+      if (state.photoMode) {
+        state.photoDist = Math.max(4.0, Math.min(18.0, pinchBaseVal * scale));
+      } else if (state.screen === 'showroom') {
+        showroomOrbitDist = Math.max(3.8, Math.min(10.5, pinchBaseVal * scale));
+      }
+    }
+  }, { passive: false });
+
+  const endCanvasTouch = e => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      activeCanvasTouches.delete(e.changedTouches[i].identifier);
+    }
+    if (activeCanvasTouches.size === 1) {
+      const only = activeCanvasTouches.values().next().value;
+      srDragging = true; srLastX = only.x; srLastY = only.y;
+    } else if (activeCanvasTouches.size === 0) {
+      srDragging = false; pinchStartDist = 0;
+    }
+  };
+  canvas.addEventListener('touchend', endCanvasTouch, { passive: true });
+  canvas.addEventListener('touchcancel', endCanvasTouch, { passive: true });
+
+  // Mouse / pen fallback for Showroom & Garage orbit
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') return;
+    if (state.screen === 'showroom' || state.screen === 'garage') { srDragging = true; srLastX = getVisualPointerX(e); }
+  });
   window.addEventListener('pointermove', e => {
-    if (!srDragging) return;
+    if (e.pointerType === 'touch' || !srDragging) return;
     const curX = getVisualPointerX(e);
     const dx = curX - srLastX; srLastX = curX;
     if (state.screen === 'showroom') showroomOrbitYaw -= dx * 0.01;
     if (state.screen === 'garage' && garageCarMesh) garageCarMesh.rotation.y += dx * 0.01;
   });
-  window.addEventListener('pointerup', () => { srDragging = false; });
+  window.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') srDragging = false; });
 
   document.getElementById('btn-fin-replay').addEventListener('click', () => {
     if (state.eventMode === 'cup' && state.cup.active && state.cup.round < 2) {
@@ -6495,7 +6609,7 @@
       camera.lookAt(-0.4, 0.78, 0);
     } else if (state.screen === 'showroom') {
       if (!srDragging) showroomOrbitYaw += dt * 0.16;
-      const dist = 5.8;
+      const dist = showroomOrbitDist;
       camera.position.set(Math.sin(showroomOrbitYaw) * dist, 1.7 + showroomOrbitPitch, Math.cos(showroomOrbitYaw) * dist);
       camera.lookAt(0, 0.72, 0);
     } else if (state.screen === 'race') {
