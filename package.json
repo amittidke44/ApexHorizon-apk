@@ -1,0 +1,17 @@
+{
+  "name": "apex-horizon-racing",
+  "version": "1.1.0",
+  "description": "Apex Horizon 3D Mobile Racing Game (Capacitor Android APK)",
+  "scripts": {
+    "cap:add": "npx cap add android",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2"
+  }
+}

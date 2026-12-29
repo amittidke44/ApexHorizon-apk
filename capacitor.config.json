@@ -1,0 +1,8 @@
+{
+  "appId": "com.apexhorizon.racing",
+  "appName": "Apex Horizon",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true
+  }
+}
